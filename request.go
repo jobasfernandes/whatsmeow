@@ -80,11 +80,12 @@ func (cli *Client) receiveResponse(ctx context.Context, data *waBinary.Node) boo
 		return false
 	}
 	delete(cli.responseWaiters, id)
-	cli.responseWaitersLock.Unlock()
+	// Deliver before unlocking: cancelResponse closes the channel under the same lock.
 	select {
 	case waiter <- data:
 	case <-ctx.Done():
 	}
+	cli.responseWaitersLock.Unlock()
 	return true
 }
 
