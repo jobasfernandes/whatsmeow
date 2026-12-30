@@ -340,17 +340,7 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	var encrypted *waBinary.Node
 	var includeDeviceIdentity bool
 	if msg.wa != nil {
-		encryptionIdentity := receipt.Sender
-		if receipt.Sender.Server == types.DefaultUserServer {
-			lidForPN, err := cli.Store.LIDs.GetLIDForPN(ctx, receipt.Sender)
-			if err != nil {
-				cli.Log.Warnf("Failed to get LID for %s: %v", receipt.Sender, err)
-			} else if !lidForPN.IsEmpty() {
-				cli.migrateSessionStore(ctx, receipt.Sender, lidForPN)
-				encryptionIdentity = lidForPN
-			}
-		}
-		encrypted, includeDeviceIdentity, err = cli.encryptMessageForDevice(ctx, plaintext, encryptionIdentity, bundle, encAttrs, nil)
+		encrypted, includeDeviceIdentity, err = cli.encryptRetryForDevice(ctx, plaintext, receipt.Sender, bundle, encAttrs)
 	} else {
 		encrypted, err = cli.encryptMessageForDeviceV3(ctx, &waMsgTransport.MessageTransport_Payload{
 			ApplicationPayload: &waCommon.SubProtocol{
@@ -404,6 +394,31 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
 	}
 	cli.Log.Debugf("Sent retry #%d for %s/%s to %s", retryCount, receipt.Chat, messageID, receipt.Sender)
 	return nil
+}
+
+func (cli *Client) encryptRetryForDevice(
+	ctx context.Context,
+	plaintext []byte,
+	to types.JID,
+	bundle *prekey.Bundle,
+	encAttrs waBinary.Attrs,
+) (*waBinary.Node, bool, error) {
+	encryptionIdentity := to
+	var lidForPN types.JID
+	if to.Server == types.DefaultUserServer {
+		var err error
+		lidForPN, err = cli.Store.LIDs.GetLIDForPN(ctx, to)
+		if err != nil {
+			cli.Log.Warnf("Failed to get LID for %s: %v", to, err)
+		}
+	}
+	cli.encryptionLock.Lock()
+	defer cli.encryptionLock.Unlock()
+	if !lidForPN.IsEmpty() {
+		cli.migrateSessionStore(ctx, to, lidForPN)
+		encryptionIdentity = lidForPN
+	}
+	return cli.encryptMessageForDeviceLocked(ctx, plaintext, encryptionIdentity, bundle, encAttrs, nil)
 }
 
 func (cli *Client) cancelDelayedRequestFromPhone(msgID types.MessageID) {

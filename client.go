@@ -138,6 +138,9 @@ type Client struct {
 	appStateKeyRequestsLock sync.RWMutex
 
 	messageSendLock sync.Mutex
+	// encryptionLock covers reading a Signal session, encrypting with it and storing it back.
+	// Messages and calls encrypt at the same time, and two reads of one session repeat a counter.
+	encryptionLock sync.Mutex
 
 	tcTokenSenderTS            map[types.JID]time.Time
 	tcTokenSenderTSLock        sync.Mutex
