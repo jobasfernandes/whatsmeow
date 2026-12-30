@@ -8,14 +8,70 @@ package whatsmeow
 
 import (
 	"context"
+	"runtime/debug"
 
 	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
+// RawCallResult says what is left for the client to do with a node a RawCallHandler has seen.
+type RawCallResult int
+
+const (
+	// RawCallDefault confirms the node and dispatches its event, as if there were no handler.
+	RawCallDefault RawCallResult = iota
+	// RawCallConfirmed only dispatches the event: the handler has already confirmed the node.
+	RawCallConfirmed
+	// RawCallHandled does nothing else.
+	RawCallHandled
+)
+
+// RawCallHandler sees every <call> and <ack class="call"> node before the client does.
+// It runs in the queue that also delivers messages, so it must return quickly.
+type RawCallHandler func(ctx context.Context, node *waBinary.Node) RawCallResult
+
+// SetRawCallHandler replaces the handler for raw call nodes. A nil handler turns it off.
+// It is safe to call at any time, also while connected.
+func (cli *Client) SetRawCallHandler(handler RawCallHandler) {
+	if handler == nil {
+		cli.rawCallHandler.Store(nil)
+		return
+	}
+	cli.rawCallHandler.Store(&handler)
+}
+
+func (cli *Client) runRawCallHandler(ctx context.Context, node *waBinary.Node) (result RawCallResult) {
+	handler := cli.rawCallHandler.Load()
+	if handler == nil {
+		return RawCallDefault
+	}
+	defer func() {
+		if err := recover(); err != nil {
+			cli.Log.Errorf("Raw call handler panicked while handling a <%s>: %v\n%s", node.Tag, err, debug.Stack())
+			result = RawCallDefault
+		}
+	}()
+	return (*handler)(ctx, node)
+}
+
+// isWantedAck reports whether an ack nobody waits for belongs to the raw call handler.
+// The server answers a call offer with an ack that carries the relays.
+func (cli *Client) isWantedAck(node *waBinary.Node) bool {
+	return node.Tag == "ack" && node.Attrs["class"] == "call" && cli.rawCallHandler.Load() != nil
+}
+
+func (cli *Client) handleCallAck(ctx context.Context, node *waBinary.Node) {
+	cli.runRawCallHandler(ctx, node)
+}
+
 func (cli *Client) handleCallEvent(ctx context.Context, node *waBinary.Node) {
-	defer cli.maybeDeferredAck(ctx, node)()
+	switch cli.runRawCallHandler(ctx, node) {
+	case RawCallDefault:
+		defer cli.maybeDeferredAck(ctx, node)()
+	case RawCallHandled:
+		return
+	}
 
 	if len(node.GetChildren()) != 1 {
 		cli.dispatchEvent(&events.UnknownCallEvent{Node: node})

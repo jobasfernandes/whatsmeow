@@ -20,8 +20,27 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 )
 
+// isCallReceipt reports whether a receipt is about a call stanza. Its ID is the one of
+// that stanza, so it must not be mistaken for the delivery of a message.
+func isCallReceipt(node *waBinary.Node) bool {
+	children := node.GetChildren()
+	if len(children) == 0 {
+		return false
+	}
+	switch children[0].Tag {
+	case "offer", "accept", "reject", "enc_rekey":
+		return true
+	default:
+		return false
+	}
+}
+
 func (cli *Client) handleReceipt(ctx context.Context, node *waBinary.Node) {
 	var cancelled bool
+	if isCallReceipt(node) {
+		defer cli.maybeDeferredAck(ctx, node)()
+		return
+	}
 	receipt, participants, err := cli.parseReceipt(node)
 	if err != nil {
 		cli.Log.Warnf("Failed to parse receipt: %v", err)

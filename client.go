@@ -200,6 +200,8 @@ type Client struct {
 
 	BackgroundEventCtx context.Context
 
+	rawCallHandler atomic.Pointer[RawCallHandler]
+
 	phoneLinkingCache    atomic.Pointer[phoneLinkingCache]
 	passkeyLinkingCache  atomic.Pointer[passkeyLinkingCache]
 	passkeyHandoffKey    atomic.Pointer[passkeyHandoffKey]
@@ -331,6 +333,7 @@ func NewClient(deviceStore *store.Device, log waLog.Logger) *Client {
 		"appdata":      cli.handleEncryptedMessage,
 		"receipt":      cli.handleReceipt,
 		"call":         cli.handleCallEvent,
+		"ack":          cli.handleCallAck,
 		"chatstate":    cli.handleChatState,
 		"presence":     cli.handlePresence,
 		"notification": cli.handleNotification,
@@ -926,7 +929,7 @@ func (cli *Client) handleFrame(ctx context.Context, data []byte, queue chan *waB
 		// TODO should we do something else?
 	} else if cli.receiveResponse(ctx, node) {
 		// handled
-	} else if _, ok := cli.nodeHandlers[node.Tag]; ok {
+	} else if _, ok := cli.nodeHandlers[node.Tag]; ok && (node.Tag != "ack" || cli.isWantedAck(node)) {
 		select {
 		case queue <- node:
 		case <-ctx.Done():
