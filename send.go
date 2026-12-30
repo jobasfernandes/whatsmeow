@@ -1233,11 +1233,16 @@ func (cli *Client) getMessageContent(
 	if extraParams.metaNode != nil {
 		content = append(content, *extraParams.metaNode)
 	}
+	hasCallerBizNode := false
 	if extraParams.additionalNodes != nil {
 		content = append(content, *extraParams.additionalNodes...)
+		hasCallerBizNode = slices.ContainsFunc(*extraParams.additionalNodes, func(node waBinary.Node) bool {
+			return node.Tag == "biz"
+		})
 	}
 
-	if buttonType := getButtonTypeFromMessage(message); buttonType != "" {
+	// The server refuses a message with two biz nodes (error 479).
+	if buttonType := getButtonTypeFromMessage(message); buttonType != "" && !hasCallerBizNode {
 		content = append(content, waBinary.Node{
 			Tag: "biz",
 			Content: []waBinary.Node{{
