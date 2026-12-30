@@ -1388,6 +1388,9 @@ func (cli *Client) encryptMessageForDevices(
 		return nil, false, fmt.Errorf("failed to fetch LID mappings: %w", err)
 	}
 
+	cli.encryptionLock.Lock()
+	defer cli.encryptionLock.Unlock()
+
 	encryptionIdentities := make(map[types.JID]types.JID, len(allDevices))
 	sessionAddressToJID := make(map[string]types.JID, len(allDevices))
 	sessionAddresses := make([]string, 0, len(allDevices))
@@ -1409,7 +1412,7 @@ func (cli *Client) encryptMessageForDevices(
 		sessionAddressToJID[addr] = jid
 	}
 
-	existingSessions, ctx, err := cli.Store.WithCachedSessions(ctx, sessionAddresses)
+	existingSessions, cachedCtx, err := cli.Store.WithCachedSessions(ctx, sessionAddresses)
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to prefetch sessions: %w", err)
 	}
@@ -1419,7 +1422,21 @@ func (cli *Client) encryptMessageForDevices(
 			retryDevices = append(retryDevices, sessionAddressToJID[addr])
 		}
 	}
-	bundles := cli.fetchPreKeysNoError(ctx, retryDevices)
+	var bundles map[types.JID]*prekey.Bundle
+	if len(retryDevices) > 0 {
+		bundles = cli.fetchPreKeysUnlocked(ctx, retryDevices)
+		// The sessions may have changed while the lock was released.
+		existingSessions, cachedCtx, err = cli.Store.WithCachedSessions(ctx, sessionAddresses)
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to prefetch sessions: %w", err)
+		}
+		for addr, exists := range existingSessions {
+			if exists {
+				delete(bundles, sessionAddressToJID[addr])
+			}
+		}
+	}
+	ctx = cachedCtx
 
 	for _, jid := range allDevices {
 		plaintext := msgPlaintext
@@ -1453,6 +1470,14 @@ func (cli *Client) encryptMessageForDevices(
 	return participantNodes, includeIdentity, nil
 }
 
+// fetchPreKeysUnlocked releases encryptionLock while it waits for the server.
+func (cli *Client) fetchPreKeysUnlocked(ctx context.Context, devices []types.JID) map[types.JID]*prekey.Bundle {
+	cli.encryptionLock.Unlock()
+	defer cli.encryptionLock.Lock()
+	return cli.fetchPreKeysNoError(ctx, devices)
+}
+
+// encryptMessageForDeviceAndWrap must be called with encryptionLock held.
 func (cli *Client) encryptMessageForDeviceAndWrap(
 	ctx context.Context,
 	plaintext []byte,
@@ -1462,7 +1487,7 @@ func (cli *Client) encryptMessageForDeviceAndWrap(
 	encAttrs waBinary.Attrs,
 	existingSessions map[string]bool,
 ) (*waBinary.Node, bool, error) {
-	node, includeDeviceIdentity, err := cli.encryptMessageForDevice(
+	node, includeDeviceIdentity, err := cli.encryptMessageForDeviceLocked(
 		ctx, plaintext, encryptionIdentity, bundle, encAttrs, existingSessions,
 	)
 	if err != nil {
@@ -1476,6 +1501,20 @@ func (cli *Client) encryptMessageForDeviceAndWrap(
 }
 
 func (cli *Client) encryptMessageForDevice(
+	ctx context.Context,
+	plaintext []byte,
+	to types.JID,
+	bundle *prekey.Bundle,
+	extraAttrs waBinary.Attrs,
+	existingSessions map[string]bool,
+) (*waBinary.Node, bool, error) {
+	cli.encryptionLock.Lock()
+	defer cli.encryptionLock.Unlock()
+	return cli.encryptMessageForDeviceLocked(ctx, plaintext, to, bundle, extraAttrs, existingSessions)
+}
+
+// encryptMessageForDeviceLocked must be called with encryptionLock held.
+func (cli *Client) encryptMessageForDeviceLocked(
 	ctx context.Context,
 	plaintext []byte,
 	to types.JID,
